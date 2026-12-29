@@ -6,6 +6,18 @@ All notable changes to OpenRecord are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-29
+
+### Added
+
+- Show a microphone check before each recording, with a live input level and a choice of microphone.
+- Discard finished recordings and their transcripts from the recent recordings menu, with a confirmation step.
+
+### Changed
+
+- Move recording history and secondary controls into compact submenus to reduce menu bar clutter.
+- Run the microphone check before opening the area selection overlay.
+
 ## [0.1.1] - 2026-11-16
 
 ### Added
@@ -39,6 +51,7 @@ First public version.
   Launch at Login.
 - A signed and notarized download on GitHub Releases, built by `scripts/release.sh` with checksums.
 
-[Unreleased]: https://github.com/dorukgunes/openrecord/compare/v0.1.1...HEAD
+[Unreleased]: https://github.com/dorukgunes/openrecord/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/dorukgunes/openrecord/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/dorukgunes/openrecord/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/dorukgunes/openrecord/releases/tag/v0.1.0

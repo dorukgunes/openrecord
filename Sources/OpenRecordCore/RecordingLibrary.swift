@@ -87,6 +87,16 @@ public struct RecordingLibrary: Sendable {
             .write(to: folder(for: recording.id).appendingPathComponent("meta.json"), options: .atomic)
     }
 
+    /// Permanently removes a recording and its transcript files from the library.
+    public func deleteRecording(id: String) throws {
+        try Self.validate(id)
+        let recordingFolder = folder(for: id)
+        guard FileManager.default.fileExists(atPath: recordingFolder.path) else {
+            throw LibraryError.notFound(id)
+        }
+        try FileManager.default.removeItem(at: recordingFolder)
+    }
+
     public func transcript(for id: String) throws -> Transcript? {
         try Self.validate(id)
         let url = folder(for: id).appendingPathComponent("transcript.json")

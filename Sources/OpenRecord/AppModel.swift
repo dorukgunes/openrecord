@@ -2,6 +2,7 @@ import AppKit
 import Observation
 import OpenRecordCore
 import ServiceManagement
+import SwiftUI
 import os
 
 let log = Logger(subsystem: "io.github.dorukgunes.openrecord", category: "app")
@@ -9,8 +10,14 @@ let log = Logger(subsystem: "io.github.dorukgunes.openrecord", category: "app")
 @MainActor
 @Observable
 final class AppModel {
+    enum CaptureMode: Equatable {
+        case display
+        case portion
+    }
+
     enum State: Equatable {
         case idle
+        case preflight(CaptureMode)
         case starting
         case selecting
         case recording(id: String, since: Date)
@@ -20,6 +27,7 @@ final class AppModel {
     private(set) var state: State = .idle
     private(set) var now = Date()
     private(set) var displays: [DisplayOption] = []
+    private(set) var microphones: [MicrophoneOption] = []
     private(set) var recent: [Recording] = []
     private(set) var lastError: String?
     /// System Settings pane that fixes `lastError`, when it's a missing permission.
@@ -34,6 +42,10 @@ final class AppModel {
         didSet { UserDefaults.standard.set(selectedDisplayID.map { Int($0) }, forKey: "displayID") }
     }
 
+    var selectedMicrophoneID: String? {
+        didSet { UserDefaults.standard.set(selectedMicrophoneID, forKey: "microphoneID") }
+    }
+
     let library = RecordingLibrary()
     @ObservationIgnored private var recorder: ScreenRecorder!
     @ObservationIgnored private var transcriptions: TranscriptionQueue!
@@ -41,9 +53,12 @@ final class AppModel {
     @ObservationIgnored private var areaHotKey: HotKey?
     @ObservationIgnored private var ticker: Task<Void, Never>?
     @ObservationIgnored private var regionSelector: RegionSelector?
+    @ObservationIgnored private var preflightWindow: RecordingPreflightPanel?
+    @ObservationIgnored let microphoneMonitor = MicrophoneMonitor()
 
     init() {
         selectedDisplayID = (UserDefaults.standard.object(forKey: "displayID") as? Int).map(CGDirectDisplayID.init)
+        selectedMicrophoneID = UserDefaults.standard.string(forKey: "microphoneID")
         recorder = ScreenRecorder { [weak self] error in
             Task { @MainActor in self?.recordingEndedUnexpectedly(error) }
         }
@@ -62,6 +77,7 @@ final class AppModel {
         if areaHotKey == nil { log.error("Couldn't register ⇧⌃⌥R; another app may own it") }
         log.info("OpenRecord started, library: \(self.library.root.path, privacy: .public)")
         refreshDisplays()
+        refreshMicrophones()
         refreshRecordings()
         checkTranscriptionSetup()
         NotificationCenter.default.addObserver(
@@ -94,13 +110,71 @@ final class AppModel {
 
     func toggleRecording() {
         switch state {
-        case .idle: Task { await start() }
+        case .idle: showPreflight(for: .display)
         case .recording: Task { await stop() }
-        case .starting, .selecting, .stopping: break
+        case .preflight, .starting, .selecting, .stopping: break
         }
     }
 
     func recordPortion() {
+        showPreflight(for: .portion)
+    }
+
+    private func showPreflight(for mode: CaptureMode) {
+        guard state == .idle else { return }
+        refreshMicrophones()
+        state = .preflight(mode)
+        clearError()
+
+        let panel = RecordingPreflightPanel(
+            contentRect: NSRect(x: 0, y: 0, width: 440, height: 300),
+            styleMask: [.titled, .closable, .utilityWindow],
+            backing: .buffered,
+            defer: false
+        )
+        panel.title = "Before You Record"
+        panel.isReleasedWhenClosed = false
+        panel.center()
+        panel.contentView = NSHostingView(rootView: RecordingPreflightView(model: self, mode: mode))
+        panel.didClose = { [weak self, weak panel] in
+            guard let self, self.preflightWindow === panel else { return }
+            self.preflightWindow = nil
+            self.microphoneMonitor.stop()
+            self.state = .idle
+        }
+        preflightWindow = panel
+        panel.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    func cancelPreflight() {
+        guard case .preflight = state else { return }
+        microphoneMonitor.stop()
+        closePreflightWindow()
+        state = .idle
+    }
+
+    func confirmPreflight() {
+        guard case .preflight(let mode) = state else { return }
+        microphoneMonitor.stop()
+        closePreflightWindow()
+        state = .idle
+        switch mode {
+        case .display:
+            Task { await start() }
+        case .portion:
+            beginAreaSelection()
+        }
+    }
+
+    private func closePreflightWindow() {
+        let panel = preflightWindow
+        preflightWindow = nil
+        panel?.didClose = nil
+        panel?.close()
+    }
+
+    private func beginAreaSelection() {
         guard state == .idle, let displayID = selectedDisplayID,
               let screen = NSScreen.screens.first(where: {
                   ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value == displayID
@@ -108,7 +182,7 @@ final class AppModel {
         state = .starting
         Task {
             do {
-                _ = try await recorder.prepareForCapture()
+                _ = try await recorder.prepareForCapture(microphoneID: selectedMicrophoneID)
                 guard state == .starting else { return }
                 state = .selecting
                 presentRegionSelector(on: screen)
@@ -136,6 +210,13 @@ final class AppModel {
         displays = ScreenRecorder.availableDisplays()
         if selectedDisplayID == nil || !displays.contains(where: { $0.id == selectedDisplayID }) {
             selectedDisplayID = displays.first?.id
+        }
+    }
+
+    func refreshMicrophones() {
+        microphones = ScreenRecorder.availableMicrophones()
+        if let selectedMicrophoneID, !microphones.contains(where: { $0.id == selectedMicrophoneID }) {
+            self.selectedMicrophoneID = nil
         }
     }
 
@@ -184,6 +265,17 @@ final class AppModel {
         NSWorkspace.shared.activateFileViewerSelecting([library.videoURL(for: recording)])
     }
 
+    func discard(_ recording: Recording) {
+        guard state == .idle, recording.status != .recording else { return }
+        do {
+            try library.deleteRecording(id: recording.id)
+            log.notice("Discarded recording \(recording.id, privacy: .public)")
+            refreshRecordings()
+        } catch {
+            lastError = "Couldn't discard recording: \(error.localizedDescription)"
+        }
+    }
+
     func openLibraryFolder() {
         try? FileManager.default.createDirectory(at: library.root, withIntermediateDirectories: true)
         NSWorkspace.shared.open(library.root)
@@ -219,7 +311,12 @@ final class AppModel {
             return failedToStart(error)
         }
         do {
-            let started = try await recorder.start(display: displayID, to: library.videoURL(for: recording), sourceRect: sourceRect)
+            let started = try await recorder.start(
+                display: displayID,
+                to: library.videoURL(for: recording),
+                sourceRect: sourceRect,
+                microphoneID: selectedMicrophoneID
+            )
             recording.displayName = started.display.name
             recording.width = started.display.pixelWidth
             recording.height = started.display.pixelHeight

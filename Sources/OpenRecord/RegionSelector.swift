@@ -66,19 +66,29 @@ private final class SelectionView: NSView {
             outline.lineWidth = 2
             outline.stroke()
         }
-        let hint = "Drag to select an area · Esc to cancel"
+        let hint = "Drag to record part of the screen · Esc to cancel"
         let attrs: [NSAttributedString.Key: Any] = [
-            .font: NSFont.systemFont(ofSize: 16, weight: .medium),
-            .foregroundColor: NSColor.white,
+            .font: NSFont.systemFont(ofSize: 15, weight: .medium),
+            .foregroundColor: NSColor.labelColor,
         ]
         let size = hint.size(withAttributes: attrs)
-        hint.draw(at: NSPoint(x: 24, y: bounds.maxY - size.height - 24), withAttributes: attrs)
-        let cancel = "Cancel"
+        let pill = NSRect(x: (bounds.width - size.width - 44) / 2, y: 30,
+                          width: size.width + 44, height: size.height + 24)
+        NSColor.windowBackgroundColor.withAlphaComponent(0.96).setFill()
+        NSBezierPath(roundedRect: pill, xRadius: pill.height / 2, yRadius: pill.height / 2).fill()
+        hint.draw(at: NSPoint(x: pill.minX + 22, y: pill.minY + 12), withAttributes: attrs)
+
+        let cancel = NSRect(x: bounds.maxX - 94, y: bounds.maxY - 58, width: 78, height: 38)
+        NSColor.windowBackgroundColor.withAlphaComponent(0.96).setFill()
+        NSBezierPath(roundedRect: cancel, xRadius: 19, yRadius: 19).fill()
+        let cancelLabel = "Cancel"
         let cancelAttrs: [NSAttributedString.Key: Any] = [
-            .font: NSFont.systemFont(ofSize: 14, weight: .semibold),
-            .foregroundColor: NSColor.white,
+            .font: NSFont.systemFont(ofSize: 13, weight: .semibold),
+            .foregroundColor: NSColor.labelColor,
         ]
-        cancel.draw(at: NSPoint(x: bounds.maxX - 78, y: bounds.maxY - 44), withAttributes: cancelAttrs)
+        let cancelSize = cancelLabel.size(withAttributes: cancelAttrs)
+        cancelLabel.draw(at: NSPoint(x: cancel.midX - cancelSize.width / 2,
+                                     y: cancel.midY - cancelSize.height / 2), withAttributes: cancelAttrs)
     }
 
     override func mouseDown(with event: NSEvent) {
@@ -116,4 +126,5 @@ private final class SelectionView: NSView {
     }
 
     private var cancelRect: CGRect { CGRect(x: bounds.maxX - 94, y: bounds.maxY - 58, width: 78, height: 38) }
+
 }

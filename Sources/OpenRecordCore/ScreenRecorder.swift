@@ -11,9 +11,16 @@ public struct DisplayOption: Sendable, Hashable, Identifiable {
     public let pixelHeight: Int
 }
 
+public struct MicrophoneOption: Sendable, Hashable, Identifiable {
+    public let id: String
+    public let name: String
+    public let isDefault: Bool
+}
+
 public enum RecorderError: LocalizedError {
     case screenRecordingDenied
     case microphoneDenied
+    case microphoneNotFound
     case displayNotFound
     case alreadyRecording
     case notRecording
@@ -27,6 +34,7 @@ public enum RecorderError: LocalizedError {
             "OpenRecord needs Screen Recording permission (System Settings › Privacy & Security › Screen & System Audio Recording)."
         case .microphoneDenied:
             "OpenRecord needs Microphone permission (System Settings › Privacy & Security › Microphone)."
+        case .microphoneNotFound: "The selected microphone is unavailable. Choose another input and try again."
         case .displayNotFound: "That display is no longer connected."
         case .alreadyRecording: "A recording is already in progress."
         case .notRecording: "No recording is in progress."
@@ -37,7 +45,7 @@ public enum RecorderError: LocalizedError {
     }
 }
 
-/// Records one display plus the default microphone into a single MP4 using ScreenCaptureKit.
+/// Records one display plus the selected microphone into a single MP4 using ScreenCaptureKit.
 public final class ScreenRecorder: NSObject, Sendable {
     private static let log = Logger(subsystem: "io.github.dorukgunes.openrecord", category: "recorder")
     public struct Started: Sendable {
@@ -77,14 +85,28 @@ public final class ScreenRecorder: NSObject, Sendable {
     }
 
     @MainActor
+    public static func availableMicrophones() -> [MicrophoneOption] {
+        let defaultID = AVCaptureDevice.default(for: .audio)?.uniqueID
+        let discovery = AVCaptureDevice.DiscoverySession(
+            deviceTypes: [.microphone, .external],
+            mediaType: .audio,
+            position: .unspecified
+        )
+        return discovery.devices.map {
+            MicrophoneOption(id: $0.uniqueID, name: $0.localizedName, isDefault: $0.uniqueID == defaultID)
+        }
+    }
+
+    @MainActor
     public func start(
         display displayID: CGDirectDisplayID,
         to url: URL,
         sourceRect: CGRect? = nil,
+        microphoneID: String? = nil,
         captureMicrophone: Bool = true
     ) async throws -> Started {
         guard session.withLock({ $0 == nil }) else { throw RecorderError.alreadyRecording }
-        let microphone = try await prepareForCapture(captureMicrophone: captureMicrophone)
+        let microphone = try await prepareForCapture(microphoneID: microphoneID, captureMicrophone: captureMicrophone)
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
         guard let display = content.displays.first(where: { $0.displayID == displayID }),
               let option = Self.availableDisplays().first(where: { $0.id == displayID })
@@ -137,10 +159,16 @@ public final class ScreenRecorder: NSObject, Sendable {
     }
 
     @MainActor
-    public func prepareForCapture(captureMicrophone: Bool = true) async throws -> AVCaptureDevice? {
+    public func prepareForCapture(microphoneID: String? = nil, captureMicrophone: Bool = true) async throws -> AVCaptureDevice? {
         // Ask for the microphone first: the screen prompt sends the user off to System Settings,
         // and asking in this order gets both prompts out of the way on the first attempt.
-        let microphone = captureMicrophone ? AVCaptureDevice.default(for: .audio) : nil
+        let microphone: AVCaptureDevice?
+        if captureMicrophone, let microphoneID {
+            guard let selected = AVCaptureDevice(uniqueID: microphoneID) else { throw RecorderError.microphoneNotFound }
+            microphone = selected
+        } else {
+            microphone = captureMicrophone ? AVCaptureDevice.default(for: .audio) : nil
+        }
         if captureMicrophone {
             guard await AVCaptureDevice.requestAccess(for: .audio) else { throw RecorderError.microphoneDenied }
         }
